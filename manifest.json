@@ -1,0 +1,36 @@
+{
+   "action": {
+      "default_title": "Open Auto Flow"
+   },
+   "background": {
+      "service_worker": "background.js"
+   },
+   "default_locale": "en",
+   "description": "__MSG_extDescription__",
+   "host_permissions": [
+      "https://labs.google/*",
+      "https://veo.genaipro.vn/*",
+      "https://autoflow.dangduc131.workers.dev/*"
+   ],
+   "icons": {
+      "128": "images/icon128.png",
+      "16": "images/icon16.png",
+      "48": "images/icon48.png"
+   },
+   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApMgc7IlPdO7ROY1LaPDcBcsvCvLVF1ZT9nKM+lf9jZUdMP/plFg28A+vHHFJOwni1JmPODOuYogr9FYnJuHvejdIkXpgU6wquOW9F6GP0YWlNSrb3tTSVsDBViKsjD9+vAoGOx0nW55UzPbMvzZDay+iu4dT3aTtqPFWG57Hk+Rr7HmpvM0Vufre2t4Rj+aETO03/0NmjEx5eOZSZGbhsitzjMzc9ApYy+SL/hc7yAMU/o305OYFVsyg/A4vR65EeqUX+/c0E7tUo6zx2LJrRr/GSu6+FELmB0wSM8ZeaJdVYWirWoGSybv3mTVpVOlM/yTYrkXiefa6UFn8OMa6HQIDAQAB",
+   "manifest_version": 3,
+   "name": "__MSG_extName__",
+   "permissions": [
+      "sidePanel",
+      "activeTab",
+      "scripting",
+      "storage",
+      "tabs",
+      "downloads"
+   ],
+   "side_panel": {
+      "default_path": "sidepanel.html"
+   },
+   "update_url": "https://clients2.google.com/service/update2/crx",
+   "version": "7.7.7"
+}
