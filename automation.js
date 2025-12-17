@@ -67,16 +67,7 @@ export async function applyPageSettings(job) {
             logMessage(i18n('log_scan_existing_fail'), 'warn');
     }
     
-    const videoCount = job.repeatCount || "1";
-    const model = job.model || "default";
-    const aspectRatio = job.aspectRatio || "landscape"; 
-    
-    const settingsApplied = await injectScript(setInitialSettings, [videoCount, model, aspectRatio]); 
-    if (!settingsApplied) {
-        logMessage(i18n('log_settings_fail'), 'error');
-        return false;
-    }
-
+    // Select mode FIRST before applying settings
     let modeSelected = false;
     if (job.mode === 'image-to-video') {
         modeSelected = await injectScript(selectImageMode);
@@ -87,6 +78,19 @@ export async function applyPageSettings(job) {
     if (!modeSelected) {
          logMessage(i18n('log_cannot_select_mode_after_reload', { mode: job.mode }), 'error');
          return false;
+    }
+    
+    // Wait a bit after mode selection before applying settings
+    await interruptibleSleep(1000);
+    
+    const videoCount = job.repeatCount || "1";
+    const model = job.model || "default";
+    const aspectRatio = job.aspectRatio || "landscape"; 
+    
+    const settingsApplied = await injectScript(setInitialSettings, [videoCount, model, aspectRatio]); 
+    if (!settingsApplied) {
+        logMessage(i18n('log_settings_fail'), 'error');
+        return false;
     }
     
     logMessage(i18n('log_settings_applied'), 'info');
@@ -173,12 +177,17 @@ async function runNextJob(runOnCurrentPage = false) {
     
     state.taskList = [];
     if (currentJob.mode === 'image-to-video') {
-        for (let i = 0; i < currentJob.images.length; i++) {
-            const taskIndex = i + 1;
+        // Group images in pairs: every 2 images = 1 task (START + END frame)
+        for (let i = 0; i < currentJob.images.length; i += 2) {
+            const taskIndex = Math.floor(i / 2) + 1;
+            const startImage = currentJob.images[i];
+            const endImage = (i + 1 < currentJob.images.length) ? currentJob.images[i + 1] : null;
+            
             const task = {
                 index: taskIndex,
-                item: currentJob.images[i],
-                prompt: currentJob.prompts[i % currentJob.prompts.length],
+                item: startImage, // START image
+                endImage: endImage, // END image (null if odd number of images)
+                prompt: currentJob.prompts[taskIndex - 1] || currentJob.prompts[currentJob.prompts.length - 1],
                 status: "pending",
                 expectedVideos: videosPerTask,
                 foundVideos: 0,
@@ -458,18 +467,38 @@ async function processJobLoop(job) {
             updateProgressBar(state.currentIndex, totalTasks, state.currentJobIndex, state.masterQueue.length);
             
             if (job.mode === 'image-to-video') {
-                const imageFileMetadata = task.item;
-                statusMessage = i18n('log_processing_image', { index: task.index, total: totalTasks, retry: retry, maxRetry: state.MAX_RETRIES });
+                const startImageMetadata = task.item;
+                const endImageMetadata = task.endImage;
+                
+                if (endImageMetadata) {
+                    statusMessage = i18n('log_processing_image', { index: task.index, total: totalTasks, retry: retry, maxRetry: state.MAX_RETRIES }) + ` (START + END)`;
+                } else {
+                    statusMessage = i18n('log_processing_image', { index: task.index, total: totalTasks, retry: retry, maxRetry: state.MAX_RETRIES }) + ` (START only)`;
+                }
                 logMessage(statusMessage, 'info');
                 updateLiveStatus(statusMessage, 'info');
                 
-                let dataUrl;
+                let dataUrl, endDataUrl = null, endFileName = null, endFileType = null;
                 try {
-                    const fileObject = await getImage(imageFileMetadata.id);
-                    if (!fileObject) {
+                    // Get START image
+                    const startFileObject = await getImage(startImageMetadata.id);
+                    if (!startFileObject) {
                         success = 'FILE_READ_ERROR';
                     } else {
-                        dataUrl = await readFileAsDataURL(fileObject);
+                        dataUrl = await readFileAsDataURL(startFileObject);
+                    }
+                    
+                    // Get END image if available
+                    if (endImageMetadata) {
+                        const endFileObject = await getImage(endImageMetadata.id);
+                        if (endFileObject) {
+                            endDataUrl = await readFileAsDataURL(endFileObject);
+                            endFileName = endImageMetadata.name;
+                            endFileType = endImageMetadata.type;
+                            logMessage(`✓ Using END image: ${endFileName}`, 'info');
+                        } else {
+                            logMessage(`⚠ END image not found in DB`, 'warn');
+                        }
                     }
                 } catch (e) {
                     success = 'FILE_READ_ERROR';
@@ -479,8 +508,17 @@ async function processJobLoop(job) {
                     if (!dataUrl) {
                         success = 'FILE_READ_ERROR';
                     } else {
+                        // Pass END image parameters if available
                         success = await injectScript(processImageAndPromptOnPage, [
-                            dataUrl, imageFileMetadata.name, imageFileMetadata.type, task.prompt, aspectRatio
+                            dataUrl,
+                            startImageMetadata.name,
+                            startImageMetadata.type,
+                            task.prompt,
+                            aspectRatio,
+                            state.selectors,
+                            endDataUrl,
+                            endFileName,
+                            endFileType
                         ]);
                     }
                 }

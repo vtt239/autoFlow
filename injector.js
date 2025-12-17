@@ -317,19 +317,66 @@ export async function setInitialSettings(videoCount, model, aspectRatio, injecte
     }
 }
 
-export async function processImageAndPromptOnPage(dataUrl, fileName, fileType, prompt, aspectRatio, injectedSelectors) {
+export async function processImageAndPromptOnPage(dataUrl, fileName, fileType, prompt, aspectRatio, injectedSelectors, endDataUrl = null, endFileName = null, endFileType = null) {
+    console.log('START_IMAGE_ADD_BUTTON_XPATH:', injectedSelectors.START_IMAGE_ADD_BUTTON_XPATH);
     try {
+        // Upload START image
         let addImageButton = null;
         let addImageTimeout = 180000;
         const addImageInterval = 500;
+        let startInputElement = null;
         while (addImageTimeout > 0) {
             try { 
                 addImageButton = document.evaluate(injectedSelectors.START_IMAGE_ADD_BUTTON_XPATH, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; 
             } catch (e) { }
             
             if (addImageButton && !addImageButton.disabled) {
+                 // Count existing input elements BEFORE clicking
+                 let initialInputCount = 0;
+                 try {
+                     const initialSnapshot = document.evaluate(injectedSelectors.HIDDEN_FILE_INPUT_XPATH, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                     initialInputCount = initialSnapshot.snapshotLength;
+                 } catch (e) { }
+                 
                  addImageButton.click();
                  await new Promise(r => setTimeout(r, 2000)); 
+                 
+                 // Wait for NEW input element to appear
+                 let inputElement = null;
+                 let inputTimeout = 10000;
+                 const inputInterval = 250;
+                 while (inputTimeout > 0) {
+                     let inputsSnapshot = null;
+                     try { 
+                         inputsSnapshot = document.evaluate(injectedSelectors.HIDDEN_FILE_INPUT_XPATH, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                     } catch (e) { }
+                     
+                     // Check if NEW input appeared (count increased)
+                     if (inputsSnapshot && inputsSnapshot.snapshotLength > initialInputCount) {
+                         // Get the NEWEST input (the one just created)
+                         inputElement = inputsSnapshot.snapshotItem(inputsSnapshot.snapshotLength - 1);
+                         break;
+                     }
+                     
+                     await new Promise(resolve => setTimeout(resolve, inputInterval));
+                     inputTimeout -= inputInterval;
+                 }
+                 
+                 if (!inputElement) {
+                     console.error('Could not find NEW input element for START image');
+                     return false;
+                 }
+                 
+                 // Upload START image to the NEW input
+                 const response = await fetch(dataUrl);
+                 const blob = await response.blob();
+                 const file = new File([blob], fileName, { type: fileType });
+                 const dataTransfer = new DataTransfer();
+                 dataTransfer.items.add(file);
+                 inputElement.files = dataTransfer.files;
+                 inputElement.dispatchEvent(new Event('change', { bubbles: true }));
+                 startInputElement = inputElement;
+                 
                  break;
             }
             
@@ -340,36 +387,7 @@ export async function processImageAndPromptOnPage(dataUrl, fileName, fileType, p
             return false;
         }
         
-        let inputElement = null;
-        let inputTimeout = 10000;
-        const inputInterval = 250;
-        while (inputTimeout > 0) {
-            let inputsSnapshot = null;
-            try { 
-                inputsSnapshot = document.evaluate(injectedSelectors.HIDDEN_FILE_INPUT_XPATH, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-            } catch (e) { 
-            }
-            if (inputsSnapshot && inputsSnapshot.snapshotLength > 0) {
-                    inputElement = inputsSnapshot.snapshotItem(inputsSnapshot.snapshotLength - 1);
-                    break;
-            }
-            
-            await new Promise(resolve => setTimeout(resolve, inputInterval));
-            inputTimeout -= inputInterval;
-        }
-        
-        if (!inputElement) {
-                return false;
-        }
-        
-        const response = await fetch(dataUrl);
-        const blob = await response.blob();
-        const file = new File([blob], fileName, { type: fileType });
-        const dataTransfer = new DataTransfer();
-        dataTransfer.items.add(file);
-        inputElement.files = dataTransfer.files;
-        inputElement.dispatchEvent(new Event('change', { bubbles: true }));
-        
+        // Wait for START image upload spinner
         let uploadSpinner = document.evaluate(injectedSelectors.UPLOAD_SPINNER_XPATH, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
         if (uploadSpinner) {
             let timeout = 180000;
@@ -406,7 +424,263 @@ export async function processImageAndPromptOnPage(dataUrl, fileName, fileType, p
             cropSaveButton.click();
             await new Promise(r => setTimeout(r, 1000));
         }
+
+        // Ensure START image thumbnail is visible before proceeding to END upload
+        const startPreviewXPaths = [];
+        if (injectedSelectors.START_IMAGE_PREVIEW_XPATH) {
+            startPreviewXPaths.push(injectedSelectors.START_IMAGE_PREVIEW_XPATH);
+        }
+        startPreviewXPaths.push(
+            "(//div[contains(@data-testid,'frame-card')])[1]//img[contains(@src,'http') or starts-with(@src,'blob:')]"
+        );
+        startPreviewXPaths.push(
+            "((//button[.//i[normalize-space()='add']])[1]/ancestor::div[contains(@class,'card') or @role='button'])[1]//img[contains(@src,'http') or starts-with(@src,'blob:')]"
+        );
+
+        let startPreviewReady = false;
+        let startPreviewTimeout = 20000;
+        const previewInterval = 500;
+        while (startPreviewTimeout > 0 && !startPreviewReady) {
+            for (const previewXPath of startPreviewXPaths) {
+                if (!previewXPath) continue;
+                try {
+                    const previewNode = document.evaluate(previewXPath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                    if (previewNode && typeof previewNode.getAttribute === 'function') {
+                        const src = previewNode.getAttribute('src');
+                        if (src && src.length > 0) {
+                            startPreviewReady = true;
+                            break;
+                        }
+                    }
+                } catch (e) {
+                    console.warn('START preview XPath evaluation failed:', e);
+                }
+            }
+
+            if (!startPreviewReady) {
+                await new Promise(resolve => setTimeout(resolve, previewInterval));
+                startPreviewTimeout -= previewInterval;
+            }
+        }
+
+        if (!startPreviewReady) {
+            console.warn('Timeout waiting for START image preview confirmation before uploading END image. Proceeding anyway.');
+        }
         
+        // Upload END image if provided
+        if (endDataUrl && endFileName && endFileType) {
+            // Wait for modal to close completely
+            await new Promise(r => setTimeout(r, 1500));
+            
+            // XPath for END image button (2nd add button)
+            const endImageXPath = "(//button[.//i[normalize-space()='add'] and .//div[@data-type='button-overlay']])[1]";
+            
+            // Wait for END image button to be ready and clickable
+            let addEndImageButton = null;
+            let endImageTimeout = 180000;
+            const endImageInterval = 500;
+            while (endImageTimeout > 0) {
+                try { 
+                    addEndImageButton = document.evaluate(endImageXPath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue; 
+                } catch (e) {
+                    console.error('END image XPath evaluation failed:', e);
+                }
+                
+                if (addEndImageButton && !addEndImageButton.disabled) {
+                     // Count existing input elements BEFORE clicking
+                     let initialEndInputCount = 0;
+                     let initialFileInputs = [];
+                     try {
+                         const initialSnapshot = document.evaluate(injectedSelectors.HIDDEN_FILE_INPUT_XPATH, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                         initialEndInputCount = initialSnapshot.snapshotLength;
+                     } catch (e) {
+                         console.error('Failed to count initial inputs for END image via selectors:', e);
+                     }
+                     try {
+                         initialFileInputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(el => el.isConnected);
+                     } catch (e) {
+                         console.error('Failed to capture initial file inputs for END image:', e);
+                     }
+                     const initialFileInputSet = new Set(initialFileInputs);
+                     
+                     addEndImageButton.click();
+                     await new Promise(r => setTimeout(r, 2000)); 
+                     
+                     // Wait for NEW input element to appear
+                     let endInputElement = null;
+                     let endInputTimeout = 10000;
+                     const endInputInterval = 250;
+                     let lastSnapshot = null;
+                     let lastFileInputList = initialFileInputs;
+                     while (endInputTimeout > 0) {
+                         let inputsSnapshot = null;
+                         try { 
+                             inputsSnapshot = document.evaluate(injectedSelectors.HIDDEN_FILE_INPUT_XPATH, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                         } catch (e) { }
+                         lastSnapshot = inputsSnapshot;
+                         try {
+                             lastFileInputList = Array.from(document.querySelectorAll('input[type="file"]')).filter(el => el.isConnected);
+                         } catch (e) {
+                             lastFileInputList = [];
+                         }
+                         
+                         // Check if NEW input appeared (count increased)
+                         if (inputsSnapshot && inputsSnapshot.snapshotLength > initialEndInputCount) {
+                             // Get the NEWEST input (the one just created)
+                             endInputElement = inputsSnapshot.snapshotItem(inputsSnapshot.snapshotLength - 1);
+                             console.log(`✓ Found NEW input for END image (count: ${initialEndInputCount} → ${inputsSnapshot.snapshotLength})`);
+                             break;
+                         }
+
+                         // Check for new DOM file input not covered by selectors
+                         if (!endInputElement && lastFileInputList.length > 0) {
+                             const newInputCandidate = lastFileInputList.find(el => !initialFileInputSet.has(el));
+                             if (newInputCandidate) {
+                                 console.log('✓ Found NEW file input for END image via querySelectorAll fallback.');
+                                 endInputElement = newInputCandidate;
+                                 break;
+                             }
+                         }
+                         
+                         await new Promise(resolve => setTimeout(resolve, endInputInterval));
+                         endInputTimeout -= endInputInterval;
+                     }
+                     
+                     if (!endInputElement) {
+                         const directInput = addEndImageButton.querySelector('input[type="file"]');
+                         if (directInput) {
+                             console.warn('Using file input found within END image button (may be reused).');
+                             endInputElement = directInput;
+                         }
+                     }
+
+                     if (!endInputElement && lastSnapshot && lastSnapshot.snapshotLength > 0) {
+                         const fallbackInput = lastSnapshot.snapshotItem(lastSnapshot.snapshotLength - 1);
+                         if (fallbackInput) {
+                             console.warn('No new input detected for END image, falling back to last available hidden input.');
+                             endInputElement = fallbackInput;
+                         }
+                     }
+
+                     if (!endInputElement && startInputElement) {
+                         console.warn('Reusing START image input for END image because platform keeps a single file input.');
+                         endInputElement = startInputElement;
+                     }
+
+                     if (endInputElement) {
+                         if (!endInputElement.isConnected) {
+                             const connectedFallback = (lastFileInputList || []).find(el => el.isConnected) || document.querySelector('input[type="file"]');
+                             if (connectedFallback) {
+                                 console.warn('END file input reference was detached, switching to connected fallback input element.');
+                                 endInputElement = connectedFallback;
+                             }
+                         }
+                         // Upload END image to the NEW input
+                         const endResponse = await fetch(endDataUrl);
+                         const endBlob = await endResponse.blob();
+                         const endFile = new File([endBlob], endFileName, { type: endFileType });
+                         const endDataTransfer = new DataTransfer();
+                         endDataTransfer.items.add(endFile);
+                         endInputElement.files = endDataTransfer.files;
+                         endInputElement.dispatchEvent(new Event('change', { bubbles: true }));
+                         
+                         // Wait for END image upload spinner
+                         let endUploadSpinner = document.evaluate(injectedSelectors.UPLOAD_SPINNER_XPATH, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                         if (endUploadSpinner) {
+                             let timeout = 180000;
+                             const interval = 500;
+                             while (endUploadSpinner && timeout > 0) {
+                                 await new Promise(r => setTimeout(r, interval));
+                                 timeout -= interval;
+                                 endUploadSpinner = document.evaluate(injectedSelectors.UPLOAD_SPINNER_XPATH, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                             }
+                             if (timeout <= 0) {
+                                 console.error('END image upload spinner timeout');
+                             }
+                         } else {
+                             await new Promise(r => setTimeout(r, 2000));
+                         }
+                         
+                         // Crop and save END image
+                         const endCropRatioDropdown = document.evaluate(injectedSelectors.IMAGE_CROP_RATIO_DROPDOWN_XPATH, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                         if (endCropRatioDropdown) {
+                             endCropRatioDropdown.click();
+                             await new Promise(r => setTimeout(r, 500));
+                             const ratioXPath = (aspectRatio === 'portrait') 
+                                 ? injectedSelectors.IMAGE_CROP_RATIO_PORTRAIT_XPATH 
+                                 : injectedSelectors.IMAGE_CROP_RATIO_LANDSCAPE_XPATH;
+                             
+                             const endRatioOption = document.evaluate(ratioXPath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                             if (endRatioOption) {
+                                 endRatioOption.click();
+                                 await new Promise(r => setTimeout(r, 500));
+                             }
+                         }
+                         
+                         const endCropSaveButton = document.evaluate(injectedSelectors.CROP_AND_SAVE_BUTTON_XPATH, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                         if (endCropSaveButton) {
+                             endCropSaveButton.click();
+                             await new Promise(r => setTimeout(r, 1000));
+                         }
+
+                         // Ensure END image thumbnail is visible before proceeding
+                         const endPreviewXPaths = [];
+                         if (injectedSelectors.END_IMAGE_PREVIEW_XPATH) {
+                             endPreviewXPaths.push(injectedSelectors.END_IMAGE_PREVIEW_XPATH);
+                         }
+                         endPreviewXPaths.push(
+                             "(//div[contains(@data-testid,'frame-card')])[2]//img[contains(@src,'http') or starts-with(@src,'blob:')]"
+                         );
+                         endPreviewXPaths.push(
+                             "((//button[.//i[normalize-space()='add'] and .//div[@data-type='button-overlay']])[2]/ancestor::div[contains(@class,'card') or @role='button'])[1]//img[contains(@src,'http') or starts-with(@src,'blob:')]"
+                         );
+
+                         let endPreviewReady = false;
+                         let endPreviewTimeout = 20000;
+                         const endPreviewInterval = 500;
+                         while (endPreviewTimeout > 0 && !endPreviewReady) {
+                             for (const previewXPath of endPreviewXPaths) {
+                                 if (!previewXPath) continue;
+                                 try {
+                                     const previewNode = document.evaluate(previewXPath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                                     if (previewNode && typeof previewNode.getAttribute === 'function') {
+                                         const src = previewNode.getAttribute('src');
+                                         if (src && src.length > 0) {
+                                             endPreviewReady = true;
+                                             break;
+                                         }
+                                     }
+                                 } catch (e) {
+                                     console.warn('END preview XPath evaluation failed:', e);
+                                 }
+                             }
+
+                             if (!endPreviewReady) {
+                                 await new Promise(resolve => setTimeout(resolve, endPreviewInterval));
+                                 endPreviewTimeout -= endPreviewInterval;
+                             }
+                         }
+
+                         if (!endPreviewReady) {
+                             console.warn('Timeout waiting for END image preview confirmation before entering prompt. Proceeding anyway.');
+                         }
+                     } else {
+                         console.error('Could not find NEW input element for END image');
+                     }
+                     
+                     break;
+                }
+                
+                await new Promise(resolve => setTimeout(resolve, endImageInterval));
+                endImageTimeout -= endImageInterval;
+            }
+            
+            if (endImageTimeout <= 0) {
+                console.error('❌ Timeout waiting for END image button to become clickable');
+            }
+        }
+        
+        // Enter prompt
         const promptInput = document.getElementById(injectedSelectors.PROMPT_TEXTAREA_ID);
         if (!promptInput) { 
              return false;
